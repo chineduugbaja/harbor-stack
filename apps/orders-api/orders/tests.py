@@ -1,8 +1,10 @@
 from decimal import Decimal
 
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.core.management.base import CommandError
+from django.test import SimpleTestCase, TestCase, override_settings
 
+from .management.commands.ensure_db_user import _ident
 from .models import Order
 
 
@@ -65,3 +67,9 @@ class OrdersTests(TestCase):
     def test_ensure_db_user_skips_without_admin(self):
         # Local/CI have no DB_ADMIN_PASSWORD; command must be a no-op.
         call_command("ensure_db_user", stdout=open("/dev/null", "w"))
+
+
+class EnsureDbUserTests(SimpleTestCase):
+    def test_ident_rejects_unsafe(self):
+        with self.assertRaises(CommandError):
+            _ident("orders;drop", "DB_USER")
