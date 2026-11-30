@@ -16,8 +16,7 @@ from django.core.management.base import BaseCommand, CommandError
 # DML + DDL on the app schema so entrypoint migrations keep working without a
 # separate migrator user. No SUPER / mysql.* / other-database access.
 APP_GRANTS = (
-    "SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, "
-    "REFERENCES, CREATE TEMPORARY TABLES, LOCK TABLES"
+    "SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, CREATE TEMPORARY TABLES, LOCK TABLES"
 )
 
 _IDENT = re.compile(r"^[A-Za-z0-9_]+$")
