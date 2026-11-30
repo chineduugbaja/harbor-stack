@@ -1,0 +1,265 @@
+name: CI/CD
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-2' }}
+  TF_VERSION: "1.13.0"
+
+jobs:
+  test-orders:
+    name: "orders-api: lint, migrations, tests (MySQL 8.4)"
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: orders
+          MYSQL_ROOT_PASSWORD: ci-only-root-password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci-only-root-password --silent"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/orders-api/requirements-dev.txt
+      - name: Install MySQL client headers + deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends default-libmysqlclient-dev pkg-config
+          pip install -q -r apps/orders-api/requirements-dev.txt
+      - name: Lint, migration check, tests
+        working-directory: apps/orders-api
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: "3306"
+          DB_NAME: orders
+          DB_USER: root
+          DB_PASSWORD: ci-only-root-password
+          DJANGO_TESTING: "1"
+        run: |
+          ruff check .
+          ruff format --check .
+          python manage.py makemigrations --check --dry-run
+          coverage run manage.py test -v 2
+          coverage report --fail-under=80
+
+  test-notify:
+    name: "notify-svc: lint, tests"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/notify-svc/package-lock.json
+      - working-directory: apps/notify-svc
+        run: |
+          npm ci --no-audit --no-fund
+          npm run lint
+          npm test
+          npm audit --omit=dev --audit-level=high
+
+  check-infra:
+    name: "infra: fmt, validate; scripts: shellcheck + tests"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Install shellcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+      - run: terraform fmt -check -recursive -diff infra
+      - name: terraform validate
+        run: |
+          for d in infra/bootstrap infra/live; do
+            terraform -chdir=$d init -backend=false -input=false >/dev/null
+            terraform -chdir=$d validate
+          done
+      - run: shellcheck scripts/*.sh scripts/ci/*.sh scripts/tests/*.sh apps/orders-api/docker-entrypoint.sh
+      - run: bash scripts/tests/test_scripts.sh
+
+  scan-iac:
+    name: "security: checkov (Terraform + Dockerfiles)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: infra
+          framework: terraform
+          compact: true
+          quiet: true
+      - name: checkov Dockerfiles
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: apps
+          framework: dockerfile
+          compact: true
+          quiet: true
+
+  build-images:
+    name: "images: hadolint, build, trivy (not pushed)"
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and scan
+        run: scripts/ci/build-images.sh "${{ github.sha }}"
+
+  plan:
+    name: "terraform plan: staging + production (read-only)"
+    if: github.event_name == 'pull_request' && vars.AWS_PLAN_ROLE_ARN_STAGING != ''
+    needs: [test-orders, test-notify, check-infra, scan-iac, build-images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Assume plan role (staging)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN_STAGING }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: scripts/tf-plan.sh staging
+      - name: Assume plan role (production)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN_PRODUCTION }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: scripts/tf-plan.sh production
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-txt
+          path: tfplan-*.txt
+          if-no-files-found: warn
+
+  publish-images:
+    name: "images: build, scan, push to ECR as <git sha>"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_PUBLISH_ROLE_ARN != ''
+    needs: [test-orders, test-notify, check-infra, scan-iac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - run: scripts/ci/build-images.sh "${{ github.sha }}"
+      - name: Assume publish role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PUBLISH_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: scripts/ci/push-images.sh "${{ github.sha }}" "${{ vars.ECR_REGISTRY }}"
+
+  deploy-staging:
+    name: "deploy: staging"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [publish-images]
+    runs-on: ubuntu-latest
+    environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Assume deploy role (staging)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: scripts/deploy.sh staging "${{ github.sha }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-staging-txt
+          path: tfplan-staging.txt
+          if-no-files-found: warn
+
+  plan-production:
+    name: "plan: production (review before approving)"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [deploy-staging]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Assume plan role (production)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN_PRODUCTION }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: scripts/tf-plan.sh production "${{ github.sha }}" "$GITHUB_WORKSPACE/tfplan-production"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-production
+          path: |
+            tfplan-production
+            tfplan-production.txt
+
+  deploy-production:
+    name: "deploy: production (manual approval)"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [plan-production]
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tfplan-production
+      - name: Assume deploy role (production)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: scripts/deploy.sh production --plan-file "$GITHUB_WORKSPACE/tfplan-production"

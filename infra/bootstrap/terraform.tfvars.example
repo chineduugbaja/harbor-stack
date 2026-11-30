@@ -1,0 +1,21 @@
+# Staging account (also hosts ECR). Set github_repository and/or bitbucket_*.
+aws_account_id = "111111111111"
+aws_region     = "eu-west-2"
+
+github_repository = "your-org/orders-platform"
+
+# bitbucket_workspace       = "your-workspace"
+# bitbucket_workspace_uuid  = "00000000-0000-0000-0000-000000000000"
+# bitbucket_repository_uuid = "{00000000-0000-0000-0000-000000000000}"
+
+environments = {
+  staging = {
+    route53_zone_id = "Z0000000000STAGING"
+    # deployment_environment_uuid = "{00000000-0000-0000-0000-000000000001}"  # Bitbucket
+  }
+}
+
+create_ecr_repositories = true
+ecr_pull_account_ids    = ["222222222222"] # production account
+
+# Production account: create_ecr_repositories = false, environments = { production = {...} }

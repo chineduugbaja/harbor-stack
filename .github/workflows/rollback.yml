@@ -1,0 +1,67 @@
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+      image_tag:
+        description: Git SHA to roll back to (empty = previous release)
+        required: false
+        type: string
+        default: ""
+      mode:
+        description: terraform (preferred) or fast (break-glass ECS update)
+        required: true
+        type: choice
+        default: terraform
+        options:
+          - terraform
+          - fast
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-2' }}
+  TF_VERSION: "1.13.0"
+
+jobs:
+  rollback:
+    name: "rollback: ${{ inputs.environment }}"
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Assume deploy role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: List release history
+        run: scripts/rollback.sh "${{ inputs.environment }}" --list
+      - name: Rollback
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          FLAGS=""
+          if [ "$MODE" = "fast" ]; then FLAGS="--fast"; fi
+          # shellcheck disable=SC2086
+          scripts/rollback.sh "${{ inputs.environment }}" ${IMAGE_TAG} $FLAGS

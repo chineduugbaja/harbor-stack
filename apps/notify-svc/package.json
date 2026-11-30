@@ -1,0 +1,21 @@
+{
+  "name": "notify-svc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Minimal notification service: GET /health, logs one line per request.",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test --experimental-test-coverage",
+    "lint": "eslint ."
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.15.0",
+    "globals": "17.14.0"
+  }
+}

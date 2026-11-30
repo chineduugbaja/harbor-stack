@@ -1,0 +1,217 @@
+image: atlassian/default-image:4
+
+options:
+  max-time: 45
+
+clone:
+  depth: 50
+
+definitions:
+  caches:
+    npm-notify:
+      key:
+        files:
+          - apps/notify-svc/package-lock.json
+      path: ~/.npm
+
+  services:
+    mysql:
+      image: mysql:8.4
+      variables:
+        MYSQL_DATABASE: orders
+        MYSQL_ROOT_PASSWORD: ci-only-root-password
+    docker:
+      memory: 3072
+
+  steps:
+    - step: &test-orders
+        name: "orders-api: lint, migrations check, tests (MySQL 8.4)"
+        image: python:3.12-bookworm
+        services:
+          - mysql
+        caches:
+          - pip
+        script:
+          - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-libmysqlclient-dev pkg-config >/dev/null
+          - cd apps/orders-api
+          - pip install -q -r requirements-dev.txt
+          - ruff check .
+          - ruff format --check .
+          - export DB_HOST=127.0.0.1 DB_PORT=3306 DB_NAME=orders DB_USER=root DB_PASSWORD=ci-only-root-password DJANGO_TESTING=1
+          - |
+            for i in $(seq 1 30); do
+              python -c "import MySQLdb; MySQLdb.connect(host='127.0.0.1', user='root', password='ci-only-root-password')" && break
+              sleep 2
+            done
+          - python manage.py makemigrations --check --dry-run
+          - coverage run manage.py test -v 2
+          - coverage report --fail-under=80
+
+    - step: &test-notify
+        name: "notify-svc: lint, tests"
+        image: node:22-bookworm-slim
+        caches:
+          - npm-notify
+        script:
+          - cd apps/notify-svc
+          - npm ci --no-audit --no-fund
+          - npm run lint
+          - npm test
+          - npm audit --omit=dev --audit-level=high
+
+    - step: &check-infra
+        name: "infra: fmt, validate; scripts: shellcheck + rollback tests"
+        image: hashicorp/terraform:1.13
+        script:
+          - apk add --no-cache bash jq shellcheck >/dev/null
+          - terraform fmt -check -recursive -diff infra
+          - for d in infra/bootstrap infra/live; do terraform -chdir=$d init -backend=false -input=false >/dev/null && terraform -chdir=$d validate; done
+          - shellcheck scripts/*.sh scripts/ci/*.sh scripts/tests/*.sh apps/orders-api/docker-entrypoint.sh
+          - bash scripts/tests/test_scripts.sh
+
+    - step: &scan-iac
+        name: "security: checkov (Terraform + Dockerfiles)"
+        image: bridgecrew/checkov:3
+        script:
+          - checkov -d infra --framework terraform --compact --quiet
+          - checkov --framework dockerfile -f apps/orders-api/Dockerfile -f apps/notify-svc/Dockerfile --compact --quiet
+
+    - step: &build-images
+        name: "images: hadolint, build, trivy (not pushed)"
+        size: 2x
+        services:
+          - docker
+        caches:
+          - docker
+        script:
+          - scripts/ci/build-images.sh "$BITBUCKET_COMMIT"
+
+    - step: &publish-images
+        name: "images: build, scan, push to ECR as <git sha>"
+        image: amazon/aws-cli:2.27.0
+        size: 2x
+        oidc: true
+        services:
+          - docker
+        caches:
+          - docker
+        script:
+          - scripts/ci/build-images.sh "$BITBUCKET_COMMIT"
+          - export AWS_ROLE_ARN="$AWS_PUBLISH_ROLE_ARN" && . scripts/ci/oidc.sh
+          - scripts/ci/push-images.sh "$BITBUCKET_COMMIT" "$ECR_REGISTRY"
+
+    - step: &plan-both
+        name: "terraform plan: staging + production (read-only)"
+        image: hashicorp/terraform:1.13
+        oidc: true
+        script:
+          - apk add --no-cache aws-cli bash jq curl >/dev/null
+          - export AWS_ROLE_ARN="$AWS_PLAN_ROLE_ARN_STAGING" && . scripts/ci/oidc.sh
+          - scripts/tf-plan.sh staging
+          - export AWS_ROLE_ARN="$AWS_PLAN_ROLE_ARN_PRODUCTION" && . scripts/ci/oidc.sh
+          - scripts/tf-plan.sh production
+        artifacts:
+          - tfplan-*.txt
+
+pipelines:
+  pull-requests:
+    "**":
+      - parallel:
+          fail-fast: true
+          steps:
+            - step: *test-orders
+            - step: *test-notify
+            - step: *check-infra
+            - step: *scan-iac
+            - step: *build-images
+      - step: *plan-both
+
+  branches:
+    main:
+      - parallel:
+          fail-fast: true
+          steps:
+            - step: *test-orders
+            - step: *test-notify
+            - step: *check-infra
+            - step: *scan-iac
+
+      - step: *publish-images
+
+      - step:
+          name: "deploy: staging"
+          deployment: staging
+          image: hashicorp/terraform:1.13
+          oidc: true
+          script:
+            - apk add --no-cache aws-cli bash jq curl >/dev/null
+            - export AWS_ROLE_ARN="$AWS_DEPLOY_ROLE_ARN" && . scripts/ci/oidc.sh
+            - scripts/deploy.sh staging "$BITBUCKET_COMMIT"
+          artifacts:
+            - tfplan-staging.txt
+
+      - step:
+          name: "plan: production (review before approving)"
+          image: hashicorp/terraform:1.13
+          oidc: true
+          script:
+            - apk add --no-cache aws-cli bash jq curl >/dev/null
+            - export AWS_ROLE_ARN="$AWS_PLAN_ROLE_ARN_PRODUCTION" && . scripts/ci/oidc.sh
+            - scripts/tf-plan.sh production "$BITBUCKET_COMMIT" "$BITBUCKET_CLONE_DIR/tfplan-production"
+          artifacts:
+            - tfplan-production
+            - tfplan-production.txt
+
+      - step:
+          name: "deploy: production (manual approval)"
+          deployment: production
+          trigger: manual
+          image: hashicorp/terraform:1.13
+          oidc: true
+          script:
+            - apk add --no-cache aws-cli bash jq curl >/dev/null
+            - export AWS_ROLE_ARN="$AWS_DEPLOY_ROLE_ARN" && . scripts/ci/oidc.sh
+            - scripts/deploy.sh production --plan-file "$BITBUCKET_CLONE_DIR/tfplan-production"
+
+  custom:
+    rollback-staging:
+      - variables:
+          - name: IMAGE_TAG
+            description: "Git SHA to roll back to (empty = previous release)"
+          - name: MODE
+            default: "terraform"
+            allowed-values:
+              - "terraform"
+              - "fast"
+      - step:
+          name: "rollback: staging"
+          deployment: staging
+          image: hashicorp/terraform:1.13
+          oidc: true
+          script:
+            - apk add --no-cache aws-cli bash jq curl >/dev/null
+            - export AWS_ROLE_ARN="$AWS_DEPLOY_ROLE_ARN" && . scripts/ci/oidc.sh
+            - scripts/rollback.sh staging --list
+            - FLAGS=""; if [ "$MODE" = "fast" ]; then FLAGS="--fast"; fi
+            - scripts/rollback.sh staging ${IMAGE_TAG} $FLAGS
+
+    rollback-production:
+      - variables:
+          - name: IMAGE_TAG
+            description: "Git SHA to roll back to (empty = previous release)"
+          - name: MODE
+            default: "terraform"
+            allowed-values:
+              - "terraform"
+              - "fast"
+      - step:
+          name: "rollback: production"
+          deployment: production
+          image: hashicorp/terraform:1.13
+          oidc: true
+          script:
+            - apk add --no-cache aws-cli bash jq curl >/dev/null
+            - export AWS_ROLE_ARN="$AWS_DEPLOY_ROLE_ARN" && . scripts/ci/oidc.sh
+            - scripts/rollback.sh production --list
+            - FLAGS=""; if [ "$MODE" = "fast" ]; then FLAGS="--fast"; fi
+            - scripts/rollback.sh production ${IMAGE_TAG} $FLAGS

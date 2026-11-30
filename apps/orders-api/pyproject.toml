@@ -1,0 +1,20 @@
+[project]
+name = "orders-api"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["orders/migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "DJ"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"orders/tests.py" = ["S", "SIM115"]
+
+[tool.coverage.run]
+source = ["orders", "orders_api"]
+omit = ["*/migrations/*", "orders_api/wsgi.py"]

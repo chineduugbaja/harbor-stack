@@ -1,0 +1,4 @@
+# Runtime dependencies (pinned). Upgrade via PR so CI tests the change.
+Django==5.2.19          # LTS, supported until April 2028
+gunicorn==27.0.1
+mysqlclient==2.3.2
