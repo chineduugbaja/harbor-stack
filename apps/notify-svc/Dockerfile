@@ -10,6 +10,7 @@ ARG NODE_BUILD_IMAGE=node:22-bookworm-slim
 ARG NODE_RUNTIME_IMAGE=gcr.io/distroless/nodejs22-debian12:nonroot
 
 ############################
+# hadolint ignore=DL3006
 FROM ${NODE_BUILD_IMAGE} AS deps
 ############################
 WORKDIR /app
@@ -18,6 +19,7 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
  && mkdir -p node_modules
 
 ############################
+# hadolint ignore=DL3006
 FROM ${NODE_RUNTIME_IMAGE} AS runtime
 ############################
 LABEL org.opencontainers.image.title="notify-svc" \

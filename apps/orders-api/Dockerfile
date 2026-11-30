@@ -7,6 +7,7 @@
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm
 
 ############################
+# hadolint ignore=DL3006
 FROM ${PYTHON_IMAGE} AS builder
 ############################
 ENV PIP_NO_CACHE_DIR=1 \
@@ -28,6 +29,7 @@ RUN pip install -r /tmp/requirements.txt
 RUN python -c "import urllib.request; urllib.request.urlretrieve('https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem', '/opt/rds-global-bundle.pem')"
 
 ############################
+# hadolint ignore=DL3006
 FROM ${PYTHON_IMAGE} AS runtime
 ############################
 LABEL org.opencontainers.image.title="orders-api" \
