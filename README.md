@@ -350,7 +350,7 @@ staging's endpoints behind one shared NAT instead.
 
 | Check | Command | Runs in CI |
 |---|---|---|
-| Django tests (11), coverage ≥ 80% | `make test-orders` (CI: against MySQL 8.4) | ✓ |
+| Django tests (12), coverage ≥ 80% | `make test-orders` (CI: against MySQL 8.4) | ✓ |
 | notify-svc tests (5) + ESLint | `make test-notify` | ✓ |
 | Deploy/rollback script tests (9) | `make test-scripts` | ✓ |
 | ruff, ESLint, shellcheck | `make lint` | ✓ |

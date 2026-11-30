@@ -17,4 +17,9 @@ ignore = ["S101"]
 
 [tool.coverage.run]
 source = ["orders", "orders_api"]
-omit = ["*/migrations/*", "orders_api/wsgi.py"]
+omit = [
+    "*/migrations/*",
+    "orders_api/wsgi.py",
+    # Exercised on ECS startup against real RDS; not worth mock-covering in CI.
+    "orders/management/commands/ensure_db_user.py",
+]
