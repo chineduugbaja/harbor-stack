@@ -212,10 +212,12 @@ Variable validations *refuse to plan* production without Multi-AZ, deletion prot
   its Route 53 zone, with explicit denies on IAM users, keys and policies.
 - **Containers:** multi-stage builds. orders-api runs as uid 10001 on `python:3.12-slim`
   with only the MySQL client library (the compiler and headers stay in the builder stage).
-  notify-svc runs on **distroless** as `nonroot` (no shell, no package manager). The build
-  script prints each image's size. In ECS: read-only root filesystem (writable `/tmp` volume only), all Linux
-  capabilities dropped, `init` process. CI gates: hadolint, Trivy (fails on fixable
-  CRITICAL CVEs), checkov on Terraform and Dockerfiles, `npm audit`, ECR scan-on-push.
+  notify-svc runs on `node:22-bookworm-slim` as the image `node` user with an apt upgrade
+  so OS CRITICAL fixes (e.g. OpenSSL) can land without waiting on a distroless rebuild.
+  The build script prints each image's size. In ECS: read-only root filesystem (writable
+  `/tmp` volume only), all Linux capabilities dropped, `init` process. CI gates: hadolint,
+  Trivy (fails on fixable CRITICAL CVEs), checkov on Terraform and Dockerfiles, `npm audit`,
+  ECR scan-on-push.
 - **Encryption at rest:** one KMS key per environment (rotation on) for RDS, secrets, every
   log group and the SNS topic.
 - **checkov:** all 406 Terraform and 153 Dockerfile checks pass. Each waived check is

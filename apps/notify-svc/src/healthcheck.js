@@ -1,6 +1,6 @@
 'use strict';
 
-// Used by the Docker HEALTHCHECK: the distroless runtime image has no shell or curl.
+// Used by the Docker HEALTHCHECK (exec form; no shell required).
 const http = require('node:http');
 
 const req = http.get(
